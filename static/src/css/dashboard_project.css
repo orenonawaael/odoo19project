@@ -67,6 +67,10 @@
   min-width: 160px;
 }
 
+.o_project_dashboard_filter_bar .o_filter_email input {
+  min-width: 280px;
+}
+
 .o_project_dashboard_kpi_cards .o_field_html,
 .o_project_dashboard_kpi_cards .o_field_html .o_readonly_modifier {
   width: 100%;
@@ -74,7 +78,7 @@
 
 .o_project_kpi_grid {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -108,6 +112,22 @@
   color: #c2410c;
 }
 
+.o_kpi_overdue_rate .o_project_kpi_value {
+  color: #9a3412;
+}
+
+.o_kpi_project_done .o_project_kpi_value {
+  color: #15803d;
+}
+
+.o_kpi_project_cancelled .o_project_kpi_value {
+  color: #be123c;
+}
+
+.o_kpi_cancel_rate .o_project_kpi_value {
+  color: #b45309;
+}
+
 .o_kpi_due .o_project_kpi_value {
   color: #0f766e;
 }
@@ -122,6 +142,10 @@
 
 .o_kpi_completion .o_project_kpi_value {
   color: #7c3aed;
+}
+
+.o_kpi_on_time .o_project_kpi_value {
+  color: #047857;
 }
 
 .o_kpi_cancelled .o_project_kpi_value {
@@ -287,6 +311,13 @@
   color: #6b7280;
 }
 
+.o_dashboard_chart_links {
+  margin-top: 8px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .o_dashboard_empty {
   font-size: 13px;
   color: #6b7280;
@@ -330,6 +361,8 @@
   flex-direction: column;
   align-items: center;
   min-width: 12px;
+  text-decoration: none;
+  color: inherit;
 }
 
 .o_dashboard_micro_bars {
@@ -373,6 +406,10 @@
   line-height: 1.1;
 }
 
+.o_dashboard_micro_col_link:hover .o_dashboard_micro_label {
+  color: #1d4ed8;
+}
+
 .o_dashboard_table_header,
 .o_dashboard_table_row {
   display: grid;
@@ -405,6 +442,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.o_dash_link {
+  color: #1d4ed8;
+  text-decoration: none;
+}
+
+.o_dash_link:hover {
+  text-decoration: underline;
 }
 
 .o_dashboard_table_row_5 .o_dashboard_table_name,
@@ -570,9 +616,95 @@
   color: #4b5563;
 }
 
+.o_target_table {
+  display: grid;
+  gap: 8px;
+}
+
+.o_target_row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 90px 100px 96px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.o_target_label {
+  font-size: 13px;
+  color: #111827;
+  font-weight: 600;
+}
+
+.o_target_actual {
+  text-align: right;
+  font-weight: 700;
+  color: #111827;
+}
+
+.o_target_goal {
+  text-align: right;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.o_target_status {
+  justify-self: end;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.o_target_ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.o_target_warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.o_target_bad {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.o_alert_table {
+  display: grid;
+  gap: 8px;
+}
+
+.o_alert_row {
+  display: grid;
+  grid-template-columns: 1fr 70px 56px;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.o_alert_title {
+  color: #1f2937;
+  font-size: 13px;
+}
+
+.o_alert_value {
+  text-align: right;
+  font-weight: 700;
+  color: #111827;
+}
+
+.o_alert_link {
+  text-align: right;
+}
+
 @media (min-width: 901px) and (max-width: 1600px) {
   .o_project_kpi_grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
   .o_project_dashboard_charts {
@@ -582,7 +714,8 @@
 
 @media (max-width: 900px) {
   .o_project_dashboard_filter_bar .o_filter_select select,
-  .o_project_dashboard_filter_bar .o_field_date input {
+  .o_project_dashboard_filter_bar .o_field_date input,
+  .o_project_dashboard_filter_bar .o_filter_email input {
     width: 100%;
   }
 
@@ -610,5 +743,19 @@
 
   .o_dashboard_micro_chart {
     gap: 2px;
+  }
+
+  .o_target_row,
+  .o_alert_row {
+    grid-template-columns: 1fr;
+    text-align: left;
+  }
+
+  .o_target_goal,
+  .o_target_actual,
+  .o_alert_value,
+  .o_alert_link {
+    text-align: left;
+    justify-self: start;
   }
 }

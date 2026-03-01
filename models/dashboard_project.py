@@ -1,10 +1,14 @@
+import base64
+import io
+import json
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from urllib.parse import quote
 
 from markupsafe import escape
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 
 
 class ProjectManagerDashboard(models.TransientModel):
@@ -29,14 +33,30 @@ class ProjectManagerDashboard(models.TransientModel):
     )
     date_from = fields.Date(compute="_compute_period_fields", inverse="_inverse_period_fields", string="Date From")
     date_to = fields.Date(compute="_compute_period_fields", inverse="_inverse_period_fields", string="Date To")
+    include_templates = fields.Boolean(
+        compute="_compute_user_preferences",
+        inverse="_inverse_user_preferences",
+        string="Include Templates",
+    )
+    snapshot_email_to = fields.Char(
+        compute="_compute_user_preferences",
+        inverse="_inverse_user_preferences",
+        string="Snapshot Emails",
+        help="Pisahkan beberapa email dengan koma.",
+    )
 
     # KPI fields
     project_count = fields.Integer(compute="_compute_kpis", string="Active Projects")
+    project_done_count = fields.Integer(compute="_compute_kpis", string="Projects Done")
+    project_cancelled_count = fields.Integer(compute="_compute_kpis", string="Projects Cancelled")
+    project_cancellation_rate = fields.Float(compute="_compute_kpis", string="Cancellation Rate %")
     task_count = fields.Integer(compute="_compute_kpis", string="Tasks")
     task_done_count = fields.Integer(compute="_compute_kpis", string="Tasks Done")
     task_overdue_count = fields.Integer(compute="_compute_kpis", string="Overdue")
+    task_overdue_rate = fields.Float(compute="_compute_kpis", string="Overdue Rate %")
     task_due_7_days_count = fields.Integer(compute="_compute_kpis", string="Due 7 Days")
     project_completion = fields.Float(compute="_compute_kpis", string="Completion %")
+    on_time_rate = fields.Float(compute="_compute_kpis", string="On-Time Rate %")
     task_cancelled_count = fields.Integer(compute="_compute_kpis", string="Tasks Cancelled")
     completion_chart_html = fields.Html(
         compute="_compute_visualizations",
@@ -88,6 +108,16 @@ class ProjectManagerDashboard(models.TransientModel):
         sanitize=False,
         string="KPI Cards",
     )
+    target_vs_actual_html = fields.Html(
+        compute="_compute_visualizations",
+        sanitize=False,
+        string="Target vs Actual",
+    )
+    sla_alert_html = fields.Html(
+        compute="_compute_visualizations",
+        sanitize=False,
+        string="SLA Alert",
+    )
 
     def init(self):
         table = self._table
@@ -112,6 +142,9 @@ class ProjectManagerDashboard(models.TransientModel):
         return next_month - timedelta(days=1)
 
     def _period_param_key(self, name):
+        return f"dashboard_project.{name}.uid_{self.env.uid}"
+
+    def _preference_param_key(self, name):
         return f"dashboard_project.{name}.uid_{self.env.uid}"
 
     @api.depends_context("uid")
@@ -149,6 +182,26 @@ class ProjectManagerDashboard(models.TransientModel):
             start_date, end_date = rec._get_date_range()
             icp.set_param(rec._period_param_key("date_from"), fields.Date.to_string(start_date))
             icp.set_param(rec._period_param_key("date_to"), fields.Date.to_string(end_date))
+
+    @api.depends_context("uid")
+    def _compute_user_preferences(self):
+        icp = self.env["ir.config_parameter"].sudo()
+        for rec in self:
+            include_templates = icp.get_param(rec._preference_param_key("include_templates"), default="0")
+            rec.include_templates = str(include_templates).lower() in {"1", "true", "yes"}
+            rec.snapshot_email_to = icp.get_param(rec._preference_param_key("snapshot_email_to")) or ""
+
+    def _inverse_user_preferences(self):
+        icp = self.env["ir.config_parameter"].sudo()
+        for rec in self:
+            icp.set_param(
+                rec._preference_param_key("include_templates"),
+                "1" if rec.include_templates else "0",
+            )
+            icp.set_param(
+                rec._preference_param_key("snapshot_email_to"),
+                rec.snapshot_email_to or "",
+            )
 
     @api.onchange("period_filter")
     def _onchange_period_filter(self):
@@ -237,7 +290,24 @@ class ProjectManagerDashboard(models.TransientModel):
             "reference_date": reference_date,
         }
 
-    @api.depends("period_filter", "date_from", "date_to")
+    def _project_template_field_name(self):
+        project_fields = self.env["project.project"]._fields
+        if "is_template" in project_fields:
+            return "is_template"
+        if "is_project_template" in project_fields:
+            return "is_project_template"
+        return None
+
+    def _exclude_template_domain(self, project_prefix=None, include_templates=False):
+        if include_templates:
+            return []
+        template_field = self._project_template_field_name()
+        if not template_field:
+            return []
+        field_name = f"{project_prefix}.{template_field}" if project_prefix else template_field
+        return [(field_name, "=", False)]
+
+    @api.depends("period_filter", "date_from", "date_to", "include_templates")
     def _compute_kpis(self):
         Project = self.env["project.project"]
         Task = self.env["project.task"]
@@ -246,23 +316,35 @@ class ProjectManagerDashboard(models.TransientModel):
         TASK_CLOSED = ["Done", "Cancelled"]
 
         today = fields.Date.context_today(self)
-        running_projects_domain = [
-            ("active", "=", True),
-            ("stage_id.name", "not in", PROJECT_CLOSED),
-        ]
-
-        task_operational_domain = [
-            ("active", "=", True),
-            ("stage_id.name", "not in", TASK_CLOSED),
-            ("project_id.active", "=", True),
-            ("project_id.stage_id.name", "not in", PROJECT_CLOSED),
-        ]
 
         for rec in self:
+            template_project_domain = rec._exclude_template_domain(include_templates=rec.include_templates)
+            template_task_project_domain = rec._exclude_template_domain(
+                "project_id",
+                include_templates=rec.include_templates,
+            )
+            running_projects_domain = [
+                ("active", "=", True),
+                ("stage_id.name", "not in", PROJECT_CLOSED),
+                *template_project_domain,
+            ]
+            task_operational_domain = [
+                ("active", "=", True),
+                ("stage_id.name", "not in", TASK_CLOSED),
+                ("project_id.active", "=", True),
+                ("project_id.stage_id.name", "not in", PROJECT_CLOSED),
+                *template_task_project_domain,
+            ]
             period_start, period_end = rec._get_date_range()
             period_start_dt, period_end_dt = rec._get_datetime_bounds(period_start, period_end)
             reference_date = rec._get_reference_date(period_start, period_end, today)
-            reference_plus_7 = min(reference_date + timedelta(days=7), period_end)
+            reference_plus_7 = reference_date + timedelta(days=7)
+            project_base_period_domain = rec._add_datetime_range(
+                [("active", "=", True), *template_project_domain],
+                period_start_dt,
+                period_end_dt,
+                "create_date",
+            )
 
             running_projects_period_domain = rec._add_datetime_range(
                 running_projects_domain,
@@ -279,6 +361,14 @@ class ProjectManagerDashboard(models.TransientModel):
 
             # Active Projects (operational)
             rec.project_count = Project.search_count(running_projects_period_domain)
+            rec.project_done_count = Project.search_count(project_base_period_domain + [("stage_id.name", "=", "Done")])
+            rec.project_cancelled_count = Project.search_count(
+                project_base_period_domain + [("stage_id.name", "=", "Cancelled")]
+            )
+            total_project_period = Project.search_count(project_base_period_domain)
+            rec.project_cancellation_rate = (
+                (rec.project_cancelled_count / total_project_period) * 100.0 if total_project_period else 0.0
+            )
 
             # Open Tasks (operational)
             rec.task_count = Task.search_count(task_operational_period_domain)
@@ -289,6 +379,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 ("stage_id.name", "=", "Done"),
                 ("project_id.active", "=", True),
                 ("project_id.stage_id.name", "not in", PROJECT_CLOSED),
+                *template_task_project_domain,
             ], period_start_dt, period_end_dt, "create_date"))
 
             # Overdue (operational)
@@ -296,9 +387,15 @@ class ProjectManagerDashboard(models.TransientModel):
                 ("date_deadline", "!=", False),
                 ("date_deadline", "<", reference_date),
             ], period_start, period_end))
+            rec.task_overdue_rate = (rec.task_overdue_count / rec.task_count * 100.0) if rec.task_count else 0.0
 
             # Due 7 Days (operational)
-            rec.task_due_7_days_count = Task.search_count(task_operational_period_domain + [
+            # Gunakan deadline window, jangan dibatasi create_date agar task lama yang akan due tetap ikut.
+            rec.task_due_7_days_count = Task.search_count([
+                ("active", "=", True),
+                ("project_id.active", "=", True),
+                *template_task_project_domain,
+                ("stage_id.fold", "=", False),
                 ("date_deadline", "!=", False),
                 ("date_deadline", ">=", reference_date),
                 ("date_deadline", "<=", reference_plus_7),
@@ -309,6 +406,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 ("stage_id.name", "=", "Cancelled"),
                 ("project_id.active", "=", True),
                 ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
+                *template_task_project_domain,
             ], period_start_dt, period_end_dt, "create_date"))
 
 
@@ -328,13 +426,35 @@ class ProjectManagerDashboard(models.TransientModel):
             ], period_start_dt, period_end_dt, "create_date"))
             rec.project_completion = (total_done / total_tasks * 100.0) if total_tasks else 0.0
 
-    @api.depends("period_filter", "date_from", "date_to")
+            done_with_deadline = Task.search(rec._add_datetime_range([
+                ("active", "=", True),
+                ("project_id", "in", running_projects.ids),
+                ("stage_id.name", "=", "Done"),
+                ("date_deadline", "!=", False),
+                ("write_date", "!=", False),
+            ], period_start_dt, period_end_dt, "write_date"))
+            on_time_count = 0
+            late_count = 0
+            for task in done_with_deadline:
+                done_date = rec._to_local_date(task.write_date)
+                deadline_date = rec._to_date_value(task.date_deadline)
+                if not done_date or not deadline_date:
+                    continue
+                if done_date <= deadline_date:
+                    on_time_count += 1
+                else:
+                    late_count += 1
+            on_time_total = on_time_count + late_count
+            rec.on_time_rate = (on_time_count / on_time_total * 100.0) if on_time_total else 0.0
+
+    @api.depends("period_filter", "date_from", "date_to", "include_templates")
     def _compute_visualizations(self):
         Project = self.env["project.project"]
         Task = self.env["project.task"]
         today = fields.Date.context_today(self)
 
         for rec in self:
+            template_project_domain = rec._exclude_template_domain(include_templates=rec.include_templates)
             period_start, period_end = rec._get_date_range()
             period_start_dt, period_end_dt = rec._get_datetime_bounds(period_start, period_end)
             reference_date = rec._get_reference_date(period_start, period_end, today)
@@ -342,10 +462,12 @@ class ProjectManagerDashboard(models.TransientModel):
             running_projects = Project.search(rec._add_datetime_range([
                 ("active", "=", True),
                 ("stage_id.name", "not in", ["Done", "Cancelled"]),
+                *template_project_domain,
             ], period_start_dt, period_end_dt, "create_date"))
             running_project_ids = running_projects.ids
 
             rec.kpi_cards_html = rec._build_kpi_cards_html()
+            rec.target_vs_actual_html = rec._build_target_vs_actual_html()
             rec.completion_chart_html = rec._build_completion_chart_html(
                 running_projects,
                 Task,
@@ -417,6 +539,13 @@ class ProjectManagerDashboard(models.TransientModel):
                 period_start_dt,
                 period_end_dt,
             )
+            rec.sla_alert_html = rec._build_sla_alert_html(
+                Task,
+                running_project_ids,
+                reference_date,
+                period_start_dt,
+                period_end_dt,
+            )
 
     def _empty_panel(self, message):
         return '<div class="o_dashboard_empty">{}</div>'.format(escape(message))
@@ -446,16 +575,93 @@ class ProjectManagerDashboard(models.TransientModel):
     def _normalize_text_key(self, text):
         return " ".join((text or "").split()).casefold()
 
+    def _normalize_domain_token(self, token):
+        if isinstance(token, tuple):
+            token = list(token)
+        if isinstance(token, list) and len(token) == 3 and token[0] not in {"|", "&", "!"}:
+            field_name, operator, value = token
+            if isinstance(value, datetime):
+                value = fields.Datetime.to_string(value)
+            elif isinstance(value, date):
+                value = fields.Date.to_string(value)
+            elif isinstance(value, tuple):
+                value = list(value)
+            return [field_name, operator, value]
+        return token
+
+    def _json_domain(self, domain):
+        return [self._normalize_domain_token(token) for token in (domain or [])]
+
+    def _web_action_url(self, action_xmlid, model, domain=None, context=None, view_type="list"):
+        action_id = self.env.ref(action_xmlid).id
+        params = [
+            ("action", str(action_id)),
+            ("model", model),
+            ("view_type", view_type),
+        ]
+        if domain is not None:
+            params.append(("domain", json.dumps(self._json_domain(domain))))
+        if context:
+            params.append(("context", json.dumps(context)))
+
+        encoded = [f"{key}={quote(value, safe='')}" for key, value in params]
+        return "/web#{}".format("&".join(encoded))
+
+    def _action_link(self, label, action_xmlid, model, domain=None, context=None, css_class="o_dash_link"):
+        url = self._web_action_url(action_xmlid, model, domain=domain, context=context)
+        return '<a class="{css}" href="{url}">{label}</a>'.format(
+            css=escape(css_class),
+            url=escape(url),
+            label=escape(label),
+        )
+
+    def _target_metric_rows(self):
+        return [
+            {
+                "label": "Completion",
+                "actual": float(self.project_completion or 0.0),
+                "target": 80.0,
+                "mode": "min",
+                "format": "{:.1f}%",
+            },
+            {
+                "label": "On-time",
+                "actual": float(self.on_time_rate or 0.0),
+                "target": 90.0,
+                "mode": "min",
+                "format": "{:.1f}%",
+            },
+            {
+                "label": "Overdue Rate",
+                "actual": float(self.task_overdue_rate or 0.0),
+                "target": 10.0,
+                "mode": "max",
+                "format": "{:.1f}%",
+            },
+            {
+                "label": "Cancel Rate",
+                "actual": float(self.project_cancellation_rate or 0.0),
+                "target": 5.0,
+                "mode": "max",
+                "format": "{:.1f}%",
+            },
+        ]
+
     def _build_kpi_cards_html(self):
         self.ensure_one()
 
         cards = [
             ("Projects", int(self.project_count or 0), "o_kpi_projects"),
+            ("Projects Done", int(self.project_done_count or 0), "o_kpi_project_done"),
+            ("Projects Cancelled", int(self.project_cancelled_count or 0), "o_kpi_project_cancelled"),
+            ("Cancel Rate", "{:.1f}%".format(self.project_cancellation_rate or 0.0), "o_kpi_cancel_rate"),
             ("Overdue", int(self.task_overdue_count or 0), "o_kpi_overdue"),
+            ("Overdue Rate", "{:.1f}%".format(self.task_overdue_rate or 0.0), "o_kpi_overdue_rate"),
             ("Due 7D", int(self.task_due_7_days_count or 0), "o_kpi_due"),
             ("Tasks", int(self.task_count or 0), "o_kpi_tasks"),
             ("Done", int(self.task_done_count or 0), "o_kpi_done"),
             ("Completion", "{:.1f}%".format(self.project_completion or 0.0), "o_kpi_completion"),
+            ("On-time", "{:.1f}%".format(self.on_time_rate or 0.0), "o_kpi_on_time"),
             ("Cancelled", int(self.task_cancelled_count or 0), "o_kpi_cancelled"),
         ]
 
@@ -475,6 +681,143 @@ class ProjectManagerDashboard(models.TransientModel):
             )
 
         return '<div class="o_project_kpi_grid">{}</div>'.format("".join(card_html))
+
+    def _build_target_vs_actual_html(self):
+        self.ensure_one()
+        rows = []
+        for metric in self._target_metric_rows():
+            actual = metric["actual"]
+            target = metric["target"]
+            is_ok = actual >= target if metric["mode"] == "min" else actual <= target
+            delta = actual - target
+
+            if is_ok:
+                status_class = "o_target_ok"
+                status_label = "On Track"
+            elif abs(delta) <= 5:
+                status_class = "o_target_warn"
+                status_label = "Near"
+            else:
+                status_class = "o_target_bad"
+                status_label = "Off Track"
+
+            rows.append(
+                """
+                <div class="o_target_row">
+                    <div class="o_target_label">{label}</div>
+                    <div class="o_target_actual">{actual}</div>
+                    <div class="o_target_goal">Target {target}</div>
+                    <div class="o_target_status {status_class}">{status}</div>
+                </div>
+                """.format(
+                    label=escape(metric["label"]),
+                    actual=escape(metric["format"].format(actual)),
+                    target=escape(metric["format"].format(target)),
+                    status_class=status_class,
+                    status=escape(status_label),
+                )
+            )
+
+        return '<div class="o_target_table">{}</div>'.format("".join(rows))
+
+    def _build_sla_alert_html(self, task_model, running_project_ids, reference_date, period_start_dt, period_end_dt):
+        if not running_project_ids:
+            return self._empty_panel("Belum ada data SLA.")
+
+        open_domain = self._add_datetime_range([
+            ("active", "=", True),
+            ("project_id", "in", running_project_ids),
+            ("stage_id.name", "not in", ["Done", "Cancelled"]),
+            ("date_deadline", "!=", False),
+        ], period_start_dt, period_end_dt, "create_date")
+        open_tasks = task_model.search(open_domain)
+
+        overdue_7 = 0
+        overdue_14 = 0
+        due_today = 0
+        due_next_3 = 0
+        owner_overdue = defaultdict(int)
+        for task in open_tasks:
+            deadline_date = self._to_date_value(task.date_deadline)
+            if not deadline_date:
+                continue
+            if deadline_date < reference_date:
+                age = (reference_date - deadline_date).days
+                if age > 7:
+                    overdue_7 += 1
+                if age > 14:
+                    overdue_14 += 1
+                if task.user_ids:
+                    for user in task.user_ids:
+                        owner_overdue[user.display_name] += 1
+                else:
+                    owner_overdue["Unassigned"] += 1
+            elif deadline_date == reference_date:
+                due_today += 1
+            elif deadline_date <= reference_date + timedelta(days=3):
+                due_next_3 += 1
+
+        top_owner = "-"
+        top_owner_value = 0
+        if owner_overdue:
+            top_owner, top_owner_value = sorted(
+                owner_overdue.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )[0]
+
+        overdue_7_domain = open_domain + [("date_deadline", "<=", reference_date - timedelta(days=8))]
+        overdue_14_domain = open_domain + [("date_deadline", "<=", reference_date - timedelta(days=15))]
+        due_today_domain = open_domain + [("date_deadline", "=", reference_date)]
+        due_next_3_domain = open_domain + [
+            ("date_deadline", ">", reference_date),
+            ("date_deadline", "<=", reference_date + timedelta(days=3)),
+        ]
+
+        cards = [
+            (
+                "Overdue > 7 Hari",
+                overdue_7,
+                self._action_link("Lihat", "project.action_view_all_task", "project.task", overdue_7_domain),
+            ),
+            (
+                "Overdue > 14 Hari",
+                overdue_14,
+                self._action_link("Lihat", "project.action_view_all_task", "project.task", overdue_14_domain),
+            ),
+            (
+                "Due Hari Ini",
+                due_today,
+                self._action_link("Lihat", "project.action_view_all_task", "project.task", due_today_domain),
+            ),
+            (
+                "Due 3 Hari",
+                due_next_3,
+                self._action_link("Lihat", "project.action_view_all_task", "project.task", due_next_3_domain),
+            ),
+        ]
+
+        rows = []
+        for title, value, link in cards:
+            rows.append(
+                """
+                <div class="o_alert_row">
+                    <span class="o_alert_title">{title}</span>
+                    <span class="o_alert_value">{value}</span>
+                    <span class="o_alert_link">{link}</span>
+                </div>
+                """.format(
+                    title=escape(title),
+                    value=escape(str(value)),
+                    link=link,
+                )
+            )
+
+        owner_text = "{} ({})".format(top_owner, top_owner_value) if top_owner_value else "-"
+        return (
+            '<div class="o_alert_table">{rows}</div>'
+            '<div class="o_dashboard_chart_note">Top overdue owner: <strong>{owner}</strong></div>'
+        ).format(rows="".join(rows), owner=escape(owner_text))
 
     def _build_completion_chart_html(self, running_projects, task_model, period_start_dt, period_end_dt):
         if not running_projects:
@@ -508,11 +851,21 @@ class ProjectManagerDashboard(models.TransientModel):
             total = total_by_project.get(project.id, 0)
             done = done_by_project.get(project.id, 0)
             completion = (done / total * 100.0) if total else 0.0
+            project_task_domain = self._add_datetime_range([
+                ("active", "=", True),
+                ("project_id", "=", project.id),
+            ], period_start_dt, period_end_dt, "create_date")
+            label_link = self._action_link(
+                project.display_name,
+                "project.action_view_all_task",
+                "project.task",
+                project_task_domain,
+            )
 
             rows.append(
                 """
                 <div class="o_dashboard_bar_row">
-                    <div class="o_dashboard_bar_label" title="{name}">{name}</div>
+                    <div class="o_dashboard_bar_label" title="{name}">{label_link}</div>
                     <div class="o_dashboard_bar_track">
                         <div class="o_dashboard_bar_fill" style="width:{pct:.2f}%"></div>
                     </div>
@@ -520,6 +873,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 </div>
                 """.format(
                     name=escape(project.display_name),
+                    label_link=label_link,
                     pct=completion,
                 )
             )
@@ -572,11 +926,20 @@ class ProjectManagerDashboard(models.TransientModel):
             open_domain + ["|", ("date_deadline", "=", False), ("date_deadline", ">=", reference_date)]
         )
 
+        done_domain = base_domain + [("stage_id.name", "=", "Done")]
+        open_on_track_domain = open_domain + ["|", ("date_deadline", "=", False), ("date_deadline", ">=", reference_date)]
+        overdue_domain = self._add_date_range(
+            open_domain + [("date_deadline", "!=", False), ("date_deadline", "<", reference_date)],
+            period_start,
+            period_end,
+        )
+        cancelled_domain = base_domain + [("stage_id.name", "=", "Cancelled")]
+
         slices = [
-            ("Done", done_count, "o_dash_done"),
-            ("Open", open_on_track_count, "o_dash_open"),
-            ("Overdue", overdue_count, "o_dash_overdue"),
-            ("Cancelled", cancelled_count, "o_dash_cancelled"),
+            ("Done", done_count, "o_dash_done", done_domain),
+            ("Open", open_on_track_count, "o_dash_open", open_on_track_domain),
+            ("Overdue", overdue_count, "o_dash_overdue", overdue_domain),
+            ("Cancelled", cancelled_count, "o_dash_cancelled", cancelled_domain),
         ]
         total = sum(item[1] for item in slices)
 
@@ -599,8 +962,14 @@ class ProjectManagerDashboard(models.TransientModel):
         )
 
         legend_items = []
-        for label, count, color_class in slices:
+        for label, count, color_class, domain in slices:
             percent = count / total * 100.0
+            label_link = self._action_link(
+                label,
+                "project.action_view_all_task",
+                "project.task",
+                domain=domain,
+            )
             legend_items.append(
                 """
                 <div class="o_dashboard_legend_item">
@@ -610,7 +979,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 </div>
                 """.format(
                     color_class=color_class,
-                    label=escape(label),
+                    label=label_link,
                     count=count,
                     percent=percent,
                 )
@@ -643,18 +1012,20 @@ class ProjectManagerDashboard(models.TransientModel):
         start_date = max(period_start, reference_date - timedelta(days=29))
         end_date = min(reference_date, period_end)
         start_dt = datetime.combine(start_date, datetime.min.time())
+        start_dt_str = fields.Datetime.to_string(start_dt)
+        end_dt_str = fields.Datetime.to_string(datetime.combine(end_date, datetime.max.time()))
         base_domain = [("active", "=", True), ("project_id", "in", running_project_ids)]
 
         created_tasks = task_model.search([
             *self._add_datetime_range(base_domain, period_start_dt, period_end_dt, "create_date"),
-            ("create_date", ">=", fields.Datetime.to_string(start_dt)),
+            ("create_date", ">=", start_dt_str),
         ])
         done_tasks = task_model.search([
             *self._add_datetime_range(base_domain, period_start_dt, period_end_dt, "create_date"),
             ("stage_id.name", "=", "Done"),
             ("write_date", "!=", False),
-            ("write_date", ">=", fields.Datetime.to_string(start_dt)),
-            ("write_date", "<=", fields.Datetime.to_string(datetime.combine(end_date, datetime.max.time()))),
+            ("write_date", ">=", start_dt_str),
+            ("write_date", "<=", end_dt_str),
         ])
 
         created_counts = defaultdict(int)
@@ -700,6 +1071,16 @@ class ProjectManagerDashboard(models.TransientModel):
                 )
             )
 
+        created_domain = self._add_datetime_range(base_domain, start_dt_str, end_dt_str, "create_date")
+        done_domain = self._add_datetime_range(
+            base_domain + [("stage_id.name", "=", "Done")],
+            start_dt_str,
+            end_dt_str,
+            "write_date",
+        )
+        created_link = self._action_link("Open Created", "project.action_view_all_task", "project.task", created_domain)
+        done_link = self._action_link("Open Done", "project.action_view_all_task", "project.task", done_domain)
+
         return (
             '<div class="o_dashboard_chart_card">'
             '<div class="o_dashboard_micro_legend">'
@@ -708,11 +1089,14 @@ class ProjectManagerDashboard(models.TransientModel):
             "</div>"
             '<div class="o_dashboard_micro_chart">{cols}</div>'
             '<div class="o_dashboard_chart_note">Total Created: {c_total} | Total Done: {d_total}</div>'
+            '<div class="o_dashboard_chart_links">{created_link} {done_link}</div>'
             "</div>"
         ).format(
             cols="".join(columns),
             c_total=sum(created_counts.values()),
             d_total=sum(done_counts.values()),
+            created_link=created_link,
+            done_link=done_link,
         )
 
     def _build_workload_assignee_html(self, task_model, running_project_ids, reference_date, period_start_dt, period_end_dt):
@@ -727,7 +1111,7 @@ class ProjectManagerDashboard(models.TransientModel):
         if not open_tasks:
             return self._empty_panel("Tidak ada open task saat ini.")
 
-        stats = defaultdict(lambda: {"name": "", "open": 0, "overdue": 0})
+        stats = defaultdict(lambda: {"name": "", "open": 0, "overdue": 0, "user_id": False})
         for task in open_tasks:
             deadline_date = self._to_date_value(task.date_deadline)
             is_overdue = bool(deadline_date and deadline_date < reference_date)
@@ -735,12 +1119,14 @@ class ProjectManagerDashboard(models.TransientModel):
                 for user in task.user_ids:
                     stat = stats[user.id]
                     stat["name"] = user.display_name
+                    stat["user_id"] = user.id
                     stat["open"] += 1
                     if is_overdue:
                         stat["overdue"] += 1
             else:
                 stat = stats[0]
                 stat["name"] = "Unassigned"
+                stat["user_id"] = 0
                 stat["open"] += 1
                 if is_overdue:
                     stat["overdue"] += 1
@@ -752,10 +1138,26 @@ class ProjectManagerDashboard(models.TransientModel):
         rows = []
         for stat in visible_stats:
             open_width = stat["open"] / max_open * 100.0
+            row_domain = self._add_datetime_range([
+                ("active", "=", True),
+                ("project_id", "in", running_project_ids),
+                ("stage_id.name", "not in", ["Done", "Cancelled"]),
+            ], period_start_dt, period_end_dt, "create_date")
+            if stat["user_id"]:
+                row_domain.append(("user_ids", "in", [stat["user_id"]]))
+            else:
+                row_domain.append(("user_ids", "=", False))
+
+            assignee_link = self._action_link(
+                stat["name"],
+                "project.action_view_all_task",
+                "project.task",
+                row_domain,
+            )
             rows.append(
                 """
                 <div class="o_dashboard_table_row o_dashboard_table_row_workload">
-                    <div class="o_dashboard_table_name" title="{name}">{name}</div>
+                    <div class="o_dashboard_table_name" title="{name}">{assignee_link}</div>
                     <div class="o_dashboard_small_track">
                         <span class="o_dashboard_small_fill" style="width:{width:.2f}%"></span>
                     </div>
@@ -764,6 +1166,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 </div>
                 """.format(
                     name=escape(stat["name"]),
+                    assignee_link=assignee_link,
                     width=open_width,
                     open_count=stat["open"],
                     overdue=stat["overdue"],
@@ -792,13 +1195,15 @@ class ProjectManagerDashboard(models.TransientModel):
         if not running_project_ids:
             return self._empty_panel("Belum ada data overdue aging.")
 
-        overdue_tasks = task_model.search(self._add_date_range(self._add_datetime_range([
+        overdue_base_domain = self._add_datetime_range([
             ("active", "=", True),
             ("project_id", "in", running_project_ids),
             ("stage_id.name", "not in", ["Done", "Cancelled"]),
             ("date_deadline", "!=", False),
             ("date_deadline", "<", reference_date),
-        ], period_start_dt, period_end_dt, "create_date"), period_start, period_end))
+        ], period_start_dt, period_end_dt, "create_date")
+        overdue_domain = self._add_date_range(overdue_base_domain, period_start, period_end)
+        overdue_tasks = task_model.search(overdue_domain)
         if not overdue_tasks:
             return self._empty_panel("Tidak ada overdue task.")
 
@@ -824,6 +1229,24 @@ class ProjectManagerDashboard(models.TransientModel):
         for label in ["1-3 hari", "4-7 hari", ">7 hari"]:
             count = buckets[label]
             width = count / max_count * 100.0
+            if label == "1-3 hari":
+                bucket_domain = overdue_domain + [
+                    ("date_deadline", ">=", reference_date - timedelta(days=3)),
+                    ("date_deadline", "<=", reference_date - timedelta(days=1)),
+                ]
+            elif label == "4-7 hari":
+                bucket_domain = overdue_domain + [
+                    ("date_deadline", ">=", reference_date - timedelta(days=7)),
+                    ("date_deadline", "<=", reference_date - timedelta(days=4)),
+                ]
+            else:
+                bucket_domain = overdue_domain + [("date_deadline", "<=", reference_date - timedelta(days=8))]
+            bucket_link = self._action_link(
+                label,
+                "project.action_view_all_task",
+                "project.task",
+                bucket_domain,
+            )
             rows.append(
                 """
                 <div class="o_dashboard_bucket_row">
@@ -834,7 +1257,7 @@ class ProjectManagerDashboard(models.TransientModel):
                     <div class="o_dashboard_bucket_value">{count}</div>
                 </div>
                 """.format(
-                    label=escape(label),
+                    label=bucket_link,
                     width=width,
                     count=count,
                 )
@@ -861,14 +1284,15 @@ class ProjectManagerDashboard(models.TransientModel):
             return self._empty_panel("Belum ada data deadline 14 hari.")
 
         end_date = min(reference_date + timedelta(days=13), period_end)
-        due_tasks = task_model.search(self._add_datetime_range([
+        due_base_domain = self._add_datetime_range([
             ("active", "=", True),
             ("project_id", "in", running_project_ids),
             ("stage_id.name", "not in", ["Done", "Cancelled"]),
             ("date_deadline", "!=", False),
             ("date_deadline", ">=", reference_date),
             ("date_deadline", "<=", end_date),
-        ], period_start_dt, period_end_dt, "create_date"))
+        ], period_start_dt, period_end_dt, "create_date")
+        due_tasks = task_model.search(due_base_domain)
         if not due_tasks:
             return self._empty_panel("Tidak ada deadline dalam 14 hari ke depan.")
 
@@ -887,21 +1311,25 @@ class ProjectManagerDashboard(models.TransientModel):
             height = count / max_value * 100.0
             label = day.strftime("%d/%m") if idx % 3 == 0 or idx == len(days) - 1 else "&nbsp;"
             title = "{} | Due: {}".format(day.strftime("%d %b %Y"), count)
+            day_domain = due_base_domain + [("date_deadline", "=", day)]
+            day_url = self._web_action_url("project.action_view_all_task", "project.task", domain=day_domain)
             columns.append(
                 """
-                <div class="o_dashboard_micro_col" title="{title}">
+                <a class="o_dashboard_micro_col o_dashboard_micro_col_link" title="{title}" href="{url}">
                     <div class="o_dashboard_micro_bars o_dashboard_single_bar">
                         <span class="o_dashboard_micro_bar_due" style="height:{height:.2f}%"></span>
                     </div>
                     <div class="o_dashboard_micro_label">{label}</div>
-                </div>
+                </a>
                 """.format(
                     title=escape(title),
+                    url=escape(day_url),
                     height=height,
                     label=label,
                 )
             )
 
+        due_link = self._action_link("Open all due 14D", "project.action_view_all_task", "project.task", due_base_domain)
         return (
             '<div class="o_dashboard_chart_card">'
             '<div class="o_dashboard_micro_legend">'
@@ -909,8 +1337,9 @@ class ProjectManagerDashboard(models.TransientModel):
             "</div>"
             '<div class="o_dashboard_micro_chart">{cols}</div>'
             '<div class="o_dashboard_chart_note">Total due in 14 days: {total}</div>'
+            '<div class="o_dashboard_chart_links">{due_link}</div>'
             "</div>"
-        ).format(cols="".join(columns), total=len(due_tasks))
+        ).format(cols="".join(columns), total=len(due_tasks), due_link=due_link)
 
     def _build_bottleneck_stage_html(self, task_model, running_project_ids, reference_date, period_start_dt, period_end_dt):
         if not running_project_ids:
@@ -924,15 +1353,16 @@ class ProjectManagerDashboard(models.TransientModel):
         if not open_tasks:
             return self._empty_panel("Tidak ada open task untuk dianalisis.")
 
-        stage_stats = defaultdict(lambda: {"name": "", "count": 0, "age_sum": 0})
+        stage_stats = defaultdict(lambda: {"name": "", "count": 0, "age_sum": 0, "stage_id": False})
         for task in open_tasks:
             stage_name = task.stage_id.display_name or "No Stage"
-            stage_key = self._normalize_text_key(stage_name) or "no_stage"
+            stage_key = task.stage_id.id or (self._normalize_text_key(stage_name) or "no_stage")
             created_date = self._to_local_date(task.create_date) or reference_date
             age_days = max((reference_date - created_date).days, 0)
 
             stat = stage_stats[stage_key]
             stat["name"] = stat["name"] or stage_name
+            stat["stage_id"] = stat["stage_id"] or task.stage_id.id
             stat["count"] += 1
             stat["age_sum"] += age_days
 
@@ -943,21 +1373,36 @@ class ProjectManagerDashboard(models.TransientModel):
                 "name": stat["name"],
                 "count": stat["count"],
                 "avg_age": avg_age,
+                "stage_id": stat["stage_id"],
             })
 
         rows_data.sort(key=lambda item: (item["count"], item["avg_age"]), reverse=True)
 
         rows = []
         for item in rows_data:
+            row_domain = self._add_datetime_range([
+                ("active", "=", True),
+                ("project_id", "in", running_project_ids),
+                ("stage_id.name", "not in", ["Done", "Cancelled"]),
+            ], period_start_dt, period_end_dt, "create_date")
+            if item["stage_id"]:
+                row_domain.append(("stage_id", "=", item["stage_id"]))
+            stage_link = self._action_link(
+                item["name"],
+                "project.action_view_all_task",
+                "project.task",
+                row_domain,
+            )
             rows.append(
                 """
                 <div class="o_dashboard_table_row o_dashboard_table_row_3">
-                    <div class="o_dashboard_table_name" title="{name}">{name}</div>
+                    <div class="o_dashboard_table_name" title="{name}">{stage_link}</div>
                     <div class="o_dashboard_table_metric">{count}</div>
                     <div class="o_dashboard_table_metric">{avg_age:.1f} hari</div>
                 </div>
                 """.format(
                     name=escape(item["name"]),
+                    stage_link=stage_link,
                     count=item["count"],
                     avg_age=item["avg_age"],
                 )
@@ -1050,6 +1495,7 @@ class ProjectManagerDashboard(models.TransientModel):
 
             risk_rows.append({
                 "name": project.display_name,
+                "project_id": project.id,
                 "completion": completion,
                 "overdue": overdue,
                 "due_14": due_14,
@@ -1065,10 +1511,20 @@ class ProjectManagerDashboard(models.TransientModel):
 
         rows = []
         for item in risk_rows:
+            project_domain = self._add_datetime_range([
+                ("active", "=", True),
+                ("project_id", "=", item["project_id"]),
+            ], period_start_dt, period_end_dt, "create_date")
+            project_link = self._action_link(
+                item["name"],
+                "project.action_view_all_task",
+                "project.task",
+                project_domain,
+            )
             rows.append(
                 """
                 <div class="o_dashboard_table_row o_dashboard_table_row_5">
-                    <div class="o_dashboard_table_name" title="{name}">{name}</div>
+                    <div class="o_dashboard_table_name" title="{name}">{project_link}</div>
                     <div class="o_dashboard_table_metric">{completion:.1f}%</div>
                     <div class="o_dashboard_table_metric o_metric_warn">{overdue}</div>
                     <div class="o_dashboard_table_metric">{due_14}</div>
@@ -1078,6 +1534,7 @@ class ProjectManagerDashboard(models.TransientModel):
                 </div>
                 """.format(
                     name=escape(item["name"]),
+                    project_link=project_link,
                     completion=item["completion"],
                     overdue=item["overdue"],
                     due_14=item["due_14"],
@@ -1099,18 +1556,21 @@ class ProjectManagerDashboard(models.TransientModel):
         if not running_project_ids:
             return self._empty_panel("Belum ada data on-time delivery.")
 
-        done_tasks = task_model.search(self._add_datetime_range([
+        done_domain = self._add_datetime_range([
             ("active", "=", True),
             ("project_id", "in", running_project_ids),
             ("stage_id.name", "=", "Done"),
             ("date_deadline", "!=", False),
             ("write_date", "!=", False),
-        ], period_start_dt, period_end_dt, "write_date"))
+        ], period_start_dt, period_end_dt, "write_date")
+        done_tasks = task_model.search(done_domain)
         if not done_tasks:
             return self._empty_panel("Belum ada task done dengan deadline.")
 
         on_time_count = 0
         late_count = 0
+        on_time_ids = []
+        late_ids = []
         for task in done_tasks:
             done_date = self._to_local_date(task.write_date)
             deadline_date = self._to_date_value(task.date_deadline)
@@ -1120,14 +1580,34 @@ class ProjectManagerDashboard(models.TransientModel):
                 continue
             if done_date <= deadline_date:
                 on_time_count += 1
+                on_time_ids.append(task.id)
             else:
                 late_count += 1
+                late_ids.append(task.id)
 
         total_closed = on_time_count + late_count
         if not total_closed:
             return self._empty_panel("Belum ada data cukup untuk menghitung on-time rate.")
 
         on_time_rate = (on_time_count / total_closed) * 100.0
+        on_time_link = self._action_link(
+            "Detail",
+            "project.action_view_all_task",
+            "project.task",
+            [("id", "in", on_time_ids or [0])],
+        )
+        late_link = self._action_link(
+            "Detail",
+            "project.action_view_all_task",
+            "project.task",
+            [("id", "in", late_ids or [0])],
+        )
+        total_link = self._action_link(
+            "Detail",
+            "project.action_view_all_task",
+            "project.task",
+            done_domain,
+        )
         return (
             '<div class="o_dashboard_chart_card">'
             '<div class="o_dashboard_rate_value">{rate:.1f}%</div>'
@@ -1135,12 +1615,20 @@ class ProjectManagerDashboard(models.TransientModel):
             '<span class="o_dashboard_progress_fill" style="width:{rate:.2f}%"></span>'
             "</div>"
             '<div class="o_dashboard_rate_meta">'
-            '<span>On Time: <strong>{on_time}</strong></span>'
-            '<span>Late: <strong>{late}</strong></span>'
-            '<span>Total Closed: <strong>{total}</strong></span>'
+            '<span>On Time: <strong>{on_time}</strong> {on_time_link}</span>'
+            '<span>Late: <strong>{late}</strong> {late_link}</span>'
+            '<span>Total Closed: <strong>{total}</strong> {total_link}</span>'
             "</div>"
             "</div>"
-        ).format(rate=on_time_rate, on_time=on_time_count, late=late_count, total=total_closed)
+        ).format(
+            rate=on_time_rate,
+            on_time=on_time_count,
+            late=late_count,
+            total=total_closed,
+            on_time_link=on_time_link,
+            late_link=late_link,
+            total_link=total_link,
+        )
 
 
     # ---------- Actions for KPI clicks ----------
@@ -1151,6 +1639,45 @@ class ProjectManagerDashboard(models.TransientModel):
         action["domain"] = [
             ("active", "=", True),
             ("stage_id.name", "not in", ["Done", "Cancelled"]),
+            *self._exclude_template_domain(include_templates=self.include_templates),
+            ("create_date", ">=", period["start_dt"]),
+            ("create_date", "<=", period["end_dt"]),
+        ]
+        return action
+
+    def action_open_done_projects(self):
+        period = self._get_period_context()
+        action = self.env.ref("project.open_view_project_all").read()[0]
+
+        ctx = dict(self.env.context)
+        ctx.update({
+            "search_default_open": 0,
+        })
+        action["context"] = ctx
+
+        action["domain"] = [
+            ("active", "=", True),
+            ("stage_id.name", "=", "Done"),
+            *self._exclude_template_domain(include_templates=self.include_templates),
+            ("create_date", ">=", period["start_dt"]),
+            ("create_date", "<=", period["end_dt"]),
+        ]
+        return action
+
+    def action_open_cancelled_projects(self):
+        period = self._get_period_context()
+        action = self.env.ref("project.open_view_project_all").read()[0]
+
+        ctx = dict(self.env.context)
+        ctx.update({
+            "search_default_open": 0,
+        })
+        action["context"] = ctx
+
+        action["domain"] = [
+            ("active", "=", True),
+            ("stage_id.name", "=", "Cancelled"),
+            *self._exclude_template_domain(include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ]
@@ -1164,6 +1691,7 @@ class ProjectManagerDashboard(models.TransientModel):
             ("stage_id.name", "not in", ["Done", "Cancelled"]),
             ("project_id.active", "=", True),
             ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
+            *self._exclude_template_domain("project_id", include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ]
@@ -1197,6 +1725,7 @@ class ProjectManagerDashboard(models.TransientModel):
             ("stage_id.name", "=", "Done"),
             ("project_id.active", "=", True),
             ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
+            *self._exclude_template_domain("project_id", include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ]
@@ -1214,6 +1743,7 @@ class ProjectManagerDashboard(models.TransientModel):
             ("stage_id.name", "not in", ["Done", "Cancelled"]),
             ("project_id.active", "=", True),
             ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
+            *self._exclude_template_domain("project_id", include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ]
@@ -1221,18 +1751,16 @@ class ProjectManagerDashboard(models.TransientModel):
 
     def action_open_due_7_days_tasks(self):
         period = self._get_period_context()
-        next_7 = min(period["reference_date"] + timedelta(days=7), period["end_date"])
+        next_7 = period["reference_date"] + timedelta(days=7)
         action = self.env.ref("project.action_view_all_task").read()[0]
         action["domain"] = [
             ("active", "=", True),
+            ("project_id.active", "=", True),
+            *self._exclude_template_domain("project_id", include_templates=self.include_templates),
+            ("stage_id.fold", "=", False),
             ("date_deadline", "!=", False),
             ("date_deadline", ">=", period["reference_date"]),
             ("date_deadline", "<=", next_7),
-            ("stage_id.name", "not in", ["Done", "Cancelled"]),
-            ("project_id.active", "=", True),
-            ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
-            ("create_date", ">=", period["start_dt"]),
-            ("create_date", "<=", period["end_dt"]),
         ]
         return action
 
@@ -1253,6 +1781,7 @@ class ProjectManagerDashboard(models.TransientModel):
             ("stage_id.name", "=", "Cancelled"),
             ("project_id.active", "=", True),
             ("project_id.stage_id.name", "not in", ["Done", "Cancelled"]),
+            *self._exclude_template_domain("project_id", include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ]
@@ -1272,6 +1801,7 @@ class ProjectManagerDashboard(models.TransientModel):
         running_projects = Project.search([
             ("active", "=", True),
             ("stage_id.name", "not in", PROJECT_CLOSED),
+            *self._exclude_template_domain(include_templates=self.include_templates),
             ("create_date", ">=", period["start_dt"]),
             ("create_date", "<=", period["end_dt"]),
         ])
@@ -1302,6 +1832,178 @@ class ProjectManagerDashboard(models.TransientModel):
             "views": [(view_id, "list")],
             "target": "current",
         }
+
+    def _export_kpi_rows(self):
+        self.ensure_one()
+        return [
+            ("Active Projects", int(self.project_count or 0)),
+            ("Projects Done", int(self.project_done_count or 0)),
+            ("Projects Cancelled", int(self.project_cancelled_count or 0)),
+            ("Project Cancellation Rate %", float(self.project_cancellation_rate or 0.0)),
+            ("Open Tasks", int(self.task_count or 0)),
+            ("Tasks Done", int(self.task_done_count or 0)),
+            ("Tasks Cancelled", int(self.task_cancelled_count or 0)),
+            ("Overdue Tasks", int(self.task_overdue_count or 0)),
+            ("Overdue Rate %", float(self.task_overdue_rate or 0.0)),
+            ("Due in 7 Days", int(self.task_due_7_days_count or 0)),
+            ("Completion %", float(self.project_completion or 0.0)),
+            ("On-time Rate %", float(self.on_time_rate or 0.0)),
+        ]
+
+    def _create_export_attachment(self, filename, content, mimetype):
+        self.ensure_one()
+        return self.env["ir.attachment"].sudo().create({
+            "name": filename,
+            "type": "binary",
+            "datas": base64.b64encode(content),
+            "mimetype": mimetype,
+            "res_model": self._name,
+            "res_id": self.id,
+        })
+
+    def action_export_dashboard_excel(self):
+        self.ensure_one()
+        output = io.BytesIO()
+        try:
+            import xlsxwriter
+        except ImportError as exc:
+            raise UserError("Library xlsxwriter belum tersedia di server.") from exc
+
+        workbook = xlsxwriter.Workbook(output, {"in_memory": True})
+        sheet = workbook.add_worksheet("Dashboard")
+        header_fmt = workbook.add_format({"bold": True, "bg_color": "#E5E7EB", "border": 1})
+        row_fmt = workbook.add_format({"border": 1})
+        pct_fmt = workbook.add_format({"border": 1, "num_format": "0.0"})
+
+        period = self._get_period_context()
+        sheet.write(0, 0, "Project Dashboard Snapshot", workbook.add_format({"bold": True, "font_size": 14}))
+        sheet.write(1, 0, "Period")
+        sheet.write(1, 1, "{} - {}".format(period["start_date"], period["end_date"]))
+        sheet.write(2, 0, "Include Templates")
+        sheet.write(2, 1, "Yes" if self.include_templates else "No")
+
+        sheet.write(4, 0, "Metric", header_fmt)
+        sheet.write(4, 1, "Value", header_fmt)
+
+        row_index = 5
+        for label, value in self._export_kpi_rows():
+            sheet.write(row_index, 0, label, row_fmt)
+            if isinstance(value, float):
+                sheet.write_number(row_index, 1, value, pct_fmt)
+            else:
+                sheet.write_number(row_index, 1, value, row_fmt)
+            row_index += 1
+
+        sheet.set_column(0, 0, 34)
+        sheet.set_column(1, 1, 18)
+        workbook.close()
+        content = output.getvalue()
+        output.close()
+
+        filename = "project_dashboard_{}.xlsx".format(fields.Date.context_today(self))
+        attachment = self._create_export_attachment(
+            filename,
+            content,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        return {
+            "type": "ir.actions.act_url",
+            "url": "/web/content/{}?download=true".format(attachment.id),
+            "target": "self",
+        }
+
+    def action_export_dashboard_pdf(self):
+        self.ensure_one()
+        return self.env.ref("dashboard_project.action_report_project_dashboard_snapshot").report_action(self)
+
+    def _snapshot_recipients(self):
+        self.ensure_one()
+        recipients = set()
+        raw_value = (self.snapshot_email_to or "").replace(";", ",")
+        for item in raw_value.split(","):
+            email = item.strip()
+            if email:
+                recipients.add(email)
+        if not recipients and self.env.user.email:
+            recipients.add(self.env.user.email.strip())
+        return sorted(recipients)
+
+    def _snapshot_email_body(self):
+        self.ensure_one()
+        period = self._get_period_context()
+        rows = []
+        for label, value in self._export_kpi_rows():
+            value_text = "{:.1f}%".format(value) if isinstance(value, float) else str(value)
+            rows.append(
+                "<tr><td style='padding:6px 8px;border:1px solid #ddd;'>{}</td>"
+                "<td style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>{}</td></tr>".format(
+                    escape(label),
+                    escape(value_text),
+                )
+            )
+
+        return (
+            "<div>"
+            "<h3 style='margin:0 0 8px 0;'>Project Dashboard Snapshot</h3>"
+            "<p style='margin:0 0 10px 0;'>Period: <strong>{start}</strong> s/d <strong>{end}</strong><br/>"
+            "Include Templates: <strong>{include_templates}</strong></p>"
+            "<table style='border-collapse:collapse;width:100%;max-width:560px;'>"
+            "<thead><tr>"
+            "<th style='padding:6px 8px;border:1px solid #ddd;text-align:left;'>Metric</th>"
+            "<th style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>Value</th>"
+            "</tr></thead><tbody>{rows}</tbody></table>"
+            "</div>"
+        ).format(
+            start=escape(str(period["start_date"])),
+            end=escape(str(period["end_date"])),
+            include_templates="Yes" if self.include_templates else "No",
+            rows="".join(rows),
+        )
+
+    def _send_snapshot_email(self, recipients):
+        self.ensure_one()
+        if not recipients:
+            raise UserError("Email tujuan belum diisi. Isi dulu field Snapshot Emails.")
+
+        period = self._get_period_context()
+        mail = self.env["mail.mail"].sudo().create({
+            "subject": "Project Dashboard Snapshot [{} - {}]".format(period["start_date"], period["end_date"]),
+            "body_html": self._snapshot_email_body(),
+            "email_to": ", ".join(recipients),
+            "auto_delete": True,
+        })
+        mail.send()
+
+    def action_send_snapshot_email(self):
+        self.ensure_one()
+        recipients = self._snapshot_recipients()
+        self._send_snapshot_email(recipients)
+        return {
+            "type": "ir.actions.client",
+            "tag": "display_notification",
+            "params": {
+                "title": "Snapshot terkirim",
+                "message": "Email snapshot berhasil dikirim ke: {}".format(", ".join(recipients)),
+                "type": "success",
+                "sticky": False,
+            },
+        }
+
+    @api.model
+    def cron_send_weekly_snapshot(self):
+        dashboard = self.sudo().create({})
+        dashboard.write({
+            "period_filter": "last_7_days",
+            "include_templates": False,
+        })
+
+        manager_group = self.env.ref("project.group_project_manager", raise_if_not_found=False)
+        manager_emails = []
+        if manager_group:
+            manager_emails = [email for email in manager_group.users.mapped("email") if email]
+        if not manager_emails:
+            return
+        dashboard._send_snapshot_email(sorted(set(manager_emails)))
 
 class ProjectCompletionLine(models.TransientModel):
     _name = "project.completion.line"

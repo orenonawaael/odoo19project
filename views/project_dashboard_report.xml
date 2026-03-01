@@ -1,0 +1,69 @@
+<odoo>
+  <data>
+    <record id="action_report_project_dashboard_snapshot" model="ir.actions.report">
+      <field name="name">Project Dashboard Snapshot</field>
+      <field name="model">project.manager.dashboard</field>
+      <field name="report_type">qweb-pdf</field>
+      <field name="report_name">dashboard_project.report_project_dashboard_snapshot</field>
+      <field name="report_file">dashboard_project.report_project_dashboard_snapshot</field>
+      <field name="print_report_name">'Project Dashboard Snapshot - %s' % (object.date_to or '')</field>
+    </record>
+
+    <template id="report_project_dashboard_snapshot">
+      <t t-call="web.html_container">
+        <t t-foreach="docs" t-as="o">
+          <t t-call="web.external_layout">
+            <div class="page">
+              <h2>Project Dashboard Snapshot</h2>
+              <p>
+                Period:
+                <strong><span t-esc="o.date_from"/></strong>
+                -
+                <strong><span t-esc="o.date_to"/></strong>
+                <br/>
+                Include Templates:
+                <strong><span t-esc="'Yes' if o.include_templates else 'No'"/></strong>
+              </p>
+
+              <table class="table table-sm table-bordered" style="width:100%; border-collapse: collapse;">
+                <thead>
+                  <tr>
+                    <th style="padding:6px; border:1px solid #ddd;">Metric</th>
+                    <th style="padding:6px; border:1px solid #ddd; text-align:right;">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Active Projects</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.project_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Projects Done</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.project_done_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Projects Cancelled</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.project_cancelled_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Cancellation Rate</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="'%.1f%%' % (o.project_cancellation_rate or 0.0)"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Open Tasks</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.task_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Tasks Done</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.task_done_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Overdue</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.task_overdue_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Overdue Rate</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="'%.1f%%' % (o.task_overdue_rate or 0.0)"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Due 7 Days</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.task_due_7_days_count"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Completion</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="'%.1f%%' % (o.project_completion or 0.0)"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">On-time Rate</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="'%.1f%%' % (o.on_time_rate or 0.0)"/></td></tr>
+                  <tr><td style="padding:6px; border:1px solid #ddd;">Tasks Cancelled</td><td style="padding:6px; border:1px solid #ddd; text-align:right;"><span t-esc="o.task_cancelled_count"/></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </t>
+        </t>
+      </t>
+    </template>
+  </data>
+
+  <data noupdate="1">
+    <record id="ir_cron_project_dashboard_weekly_snapshot" model="ir.cron">
+      <field name="name">Project Dashboard Weekly Snapshot</field>
+      <field name="model_id" ref="model_project_manager_dashboard"/>
+      <field name="state">code</field>
+      <field name="code">model.cron_send_weekly_snapshot()</field>
+      <field name="user_id" ref="base.user_root"/>
+      <field name="interval_number">1</field>
+      <field name="interval_type">weeks</field>
+      <field name="active">False</field>
+    </record>
+  </data>
+</odoo>

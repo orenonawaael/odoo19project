@@ -4,6 +4,11 @@
     <field name="model">project.manager.dashboard</field>
     <field name="arch" type="xml">
       <form string="Project Dashboard" class="o_project_dashboard_form" create="0" edit="1" delete="0">
+        <header>
+          <button name="action_export_dashboard_excel" type="object" string="Export Excel" class="btn-secondary"/>
+          <button name="action_export_dashboard_pdf" type="object" string="Export PDF" class="btn-secondary"/>
+          <button name="action_send_snapshot_email" type="object" string="Send Snapshot" class="btn-primary"/>
+        </header>
         <sheet>
           <h1>Project Dashboard</h1>
           <div class="o_project_dashboard_filter_bar mb16">
@@ -12,6 +17,10 @@
             <field name="date_from" class="oe_inline o_filter_date" invisible="period_filter != 'custom_range'"/>
             <span class="o_filter_to" invisible="period_filter != 'custom_range'">to</span>
             <field name="date_to" class="oe_inline o_filter_date" invisible="period_filter != 'custom_range'"/>
+            <span class="o_filter_label">Include Template</span>
+            <field name="include_templates" class="oe_inline"/>
+            <span class="o_filter_label">Snapshot Email</span>
+            <field name="snapshot_email_to" class="oe_inline o_filter_email" placeholder="email1@company.com,email2@company.com"/>
           </div>
 
           <!-- KPI Button Start -->
@@ -19,6 +28,18 @@
             <!-- Button KPI Active Project -->
             <button type="object" name="action_open_projects" class="oe_stat_button" icon="fa-folder-open">
               <field name="project_count" widget="statinfo" string="Active Projects"/>
+            </button>
+            <!-- Button KPI Done Projects -->
+            <button type="object" name="action_open_done_projects" class="oe_stat_button" icon="fa-check-circle">
+              <field name="project_done_count" widget="statinfo" string="Projects Done"/>
+            </button>
+            <!-- Button KPI Cancelled Projects -->
+            <button type="object" name="action_open_cancelled_projects" class="oe_stat_button" icon="fa-times-circle">
+              <field name="project_cancelled_count" widget="statinfo" string="Projects Cancelled"/>
+            </button>
+            <!-- Button KPI Cancellation Rate -->
+            <button type="object" name="action_open_cancelled_projects" class="oe_stat_button" icon="fa-percent">
+              <field name="project_cancellation_rate" widget="statinfo" string="Cancel Rate"/>
             </button>
             <!-- Button KPI Overdue Task -->
             <button type="object" name="action_open_overdue_tasks" class="oe_stat_button" icon="fa-exclamation-triangle">
@@ -38,7 +59,7 @@
             </button>
               <!-- Button KPI Project Completion -->
             <button type="object" name="action_open_completion_breakdown" class="oe_stat_button" icon="fa-line-chart">
-              <field name="project_completion" widget="statinfo" string="Completion %"/>
+              <field name="project_completion" widget="statinfo" string="Completion"/>
             </button>
               <!-- Button KPI Cancelled Tasks -->
             <button type="object" name="action_open_cancelled_tasks" class="oe_stat_button" icon="fa-times-circle">
@@ -63,6 +84,14 @@
             <div class="o_project_dashboard_panel">
               <h2>Trend 30 Hari</h2>
               <field name="trend_30d_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Target vs Actual</h2>
+              <field name="target_vs_actual_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>SLA / Aging Alert</h2>
+              <field name="sla_alert_html" widget="html" nolabel="1" readonly="1"/>
             </div>
             <div class="o_project_dashboard_panel">
               <h2>Workload per Assignee</h2>

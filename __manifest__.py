@@ -9,6 +9,7 @@
         "views/dashboard_project_views.xml",
         "views/project_completion_view.xml",
         "views/project_dashboard_client_action.xml",
+        "views/project_dashboard_report.xml",
         "views/dashboard_project_menus.xml",
     ],
 
