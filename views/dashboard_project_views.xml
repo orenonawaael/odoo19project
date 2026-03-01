@@ -1,0 +1,97 @@
+<odoo>
+  <record id="view_project_manager_dashboard_form" model="ir.ui.view">
+    <field name="name">project.manager.dashboard.form</field>
+    <field name="model">project.manager.dashboard</field>
+    <field name="arch" type="xml">
+      <form string="Project Dashboard" class="o_project_dashboard_form" create="0" edit="1" delete="0">
+        <sheet>
+          <h1>Project Dashboard</h1>
+          <div class="o_project_dashboard_filter_bar mb16">
+            <span class="o_filter_label">Period</span>
+            <field name="period_filter" class="oe_inline o_filter_select"/>
+            <field name="date_from" class="oe_inline o_filter_date" invisible="period_filter != 'custom_range'"/>
+            <span class="o_filter_to" invisible="period_filter != 'custom_range'">to</span>
+            <field name="date_to" class="oe_inline o_filter_date" invisible="period_filter != 'custom_range'"/>
+          </div>
+
+          <!-- KPI Button Start -->
+          <div class="oe_button_box" name="button_box">
+            <!-- Button KPI Active Project -->
+            <button type="object" name="action_open_projects" class="oe_stat_button" icon="fa-folder-open">
+              <field name="project_count" widget="statinfo" string="Active Projects"/>
+            </button>
+            <!-- Button KPI Overdue Task -->
+            <button type="object" name="action_open_overdue_tasks" class="oe_stat_button" icon="fa-exclamation-triangle">
+              <field name="task_overdue_count" widget="statinfo" string="Overdue"/>
+            </button>
+            <!-- Button KPI Due 7 days Tasks -->
+            <button type="object" name="action_open_due_7_days_tasks" class="oe_stat_button" icon="fa-calendar">
+              <field name="task_due_7_days_count" widget="statinfo" string="Due 7 Days"/>
+            </button>
+            <!-- Button KPI Active All view Tasks -->
+            <button type="object" name="action_open_tasks" class="oe_stat_button" icon="fa-tasks">
+              <field name="task_count" widget="statinfo" string="Tasks"/>
+            </button>
+              <!-- Button KPI Done Tasks -->
+            <button type="object" name="action_open_done_tasks" class="oe_stat_button" icon="fa-check-circle">
+              <field name="task_done_count" widget="statinfo" string="Tasks Done"/>
+            </button>
+              <!-- Button KPI Project Completion -->
+            <button type="object" name="action_open_completion_breakdown" class="oe_stat_button" icon="fa-line-chart">
+              <field name="project_completion" widget="statinfo" string="Completion %"/>
+            </button>
+              <!-- Button KPI Cancelled Tasks -->
+            <button type="object" name="action_open_cancelled_tasks" class="oe_stat_button" icon="fa-times-circle">
+              <field name="task_cancelled_count" widget="statinfo" string="Cancelled"/>
+            </button>
+          </div>
+          <!-- KPI Button End -->
+
+          <div class="o_project_dashboard_kpi_cards mt16">
+            <field name="kpi_cards_html" widget="html" nolabel="1" readonly="1"/>
+          </div>
+
+          <div class="o_project_dashboard_charts mt16">
+            <div class="o_project_dashboard_panel">
+              <h2>Project Completion</h2>
+              <field name="completion_chart_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Task Status</h2>
+              <field name="task_status_diagram_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Trend 30 Hari</h2>
+              <field name="trend_30d_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Workload per Assignee</h2>
+              <field name="workload_assignee_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Overdue Aging</h2>
+              <field name="overdue_aging_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Deadline 14 Hari</h2>
+              <field name="deadline_14d_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Bottleneck per Stage</h2>
+              <field name="bottleneck_stage_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>Top Risk Projects</h2>
+              <field name="top_risk_projects_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+            <div class="o_project_dashboard_panel">
+              <h2>On-time Rate</h2>
+              <field name="on_time_delivery_html" widget="html" nolabel="1" readonly="1"/>
+            </div>
+          </div>
+
+        </sheet>
+      </form>
+    </field>
+  </record>
+</odoo>

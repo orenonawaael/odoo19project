@@ -1,0 +1,17 @@
+/* Buat list breakdown lebih enak dibaca (font "middle" + spacing) */
+.o_completion_breakdown_list .o_list_table {
+  font-size: 14px;          /* middle */
+}
+
+.o_completion_breakdown_list .o_list_table td,
+.o_completion_breakdown_list .o_list_table th {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  vertical-align: middle;
+}
+
+/* Biar progressbar pas di tengah */
+.o_completion_breakdown_list .o_progressbar {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}

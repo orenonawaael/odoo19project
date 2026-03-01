@@ -1,0 +1,22 @@
+<odoo>
+  <record id="view_project_completion_list" model="ir.ui.view">
+    <field name="name">project.completion.line.list</field>
+    <field name="model">project.completion.line</field>
+    <field name="arch" type="xml">
+      <list create="0" edit="0" delete="0" class="o_completion_breakdown_list">
+        <!-- Project (paling penting) -->
+        <field name="project_id" string="Project" />
+
+        <!-- Angka-angka -->
+        <field name="total_tasks" string="Total" class="text-end"/>
+        <field name="done_tasks" string="Done" class="text-end"/>
+
+        <!-- Progress bar (paling informatif & enak dilihat) -->
+        <field name="completion" string="Progress" widget="progressbar"/>
+
+        <!-- % angka tetap ditampilin biar jelas -->
+        <!-- <field name="completion" string="%" class="text-end"/> -->
+      </list>
+    </field>
+  </record>
+</odoo>

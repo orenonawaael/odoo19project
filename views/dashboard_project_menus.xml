@@ -1,0 +1,19 @@
+<odoo>
+ <record id="action_project_manager_dashboard" model="ir.actions.act_window">
+  <field name="name">Project Dashboard</field>
+ <field name="res_model">project.manager.dashboard</field>
+  <field name="view_mode">form</field>
+  <field name="target">current</field>
+  <field name="context">{'form_view_initial_mode': 'edit'}</field>
+</record>
+
+  <menuitem
+    id="menu_project_manager_dashboard"
+    name="Dashboard"
+    parent="project.menu_main_pm"
+    action="action_project_manager_dashboard"
+    sequence="1"
+    groups="project.group_project_manager"
+  />
+
+</odoo>
